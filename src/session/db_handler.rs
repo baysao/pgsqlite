@@ -358,6 +358,7 @@ impl DbHandler {
             config.pragma_mmap_size
         );
         conn.execute_batch(&pragma_sql)?;
+        conn.busy_timeout(std::time::Duration::from_millis(config.busy_timeout_ms))?;
 
         // pragma_table_info() is a virtual table; views (e.g. pg_class.relnatts) that call it
         // require trusted_schema=ON. It defaults to ON in the C API, but pin it explicitly
@@ -2126,8 +2127,9 @@ impl DbHandler {
     
     /// Transaction control methods
     pub async fn begin_with_session(&self, session_id: &Uuid) -> Result<(), PgSqliteError> {
+        let begin = self.connection_manager.begin_sql();
         self.connection_manager.execute_with_session(session_id, |conn| {
-            conn.execute("BEGIN", [])?;
+            conn.execute(begin, [])?;
             Ok(())
         })
     }

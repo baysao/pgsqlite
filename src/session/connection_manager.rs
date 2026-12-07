@@ -8,6 +8,17 @@ use crate::PgSqliteError;
 use crate::session::ThreadLocalConnectionCache;
 use tracing::{warn, debug, info};
 
+/// Runs a SQLite call that may block (a busy wait on another connection's write lock) without
+/// stalling the tokio worker: on the multi-thread runtime the worker's queued tasks move to
+/// another thread first. A blocked worker otherwise held the very session that owned the lock
+/// (its task sat in that worker's LIFO slot), so the wait ran to the busy timeout.
+fn blocking<R>(f: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
 /// Manages per-session SQLite connections for true isolation
 pub struct ConnectionManager {
     /// Map of session_id to SQLite connection (each wrapped in its own Mutex for thread safety)
@@ -69,6 +80,9 @@ impl ConnectionManager {
         );
         conn.execute_batch(&pragma_sql)
             .map_err(PgSqliteError::Sqlite)?;
+        // Wait for another connection's write lock instead of failing with "database is locked".
+        conn.busy_timeout(std::time::Duration::from_millis(self.config.busy_timeout_ms))
+            .map_err(PgSqliteError::Sqlite)?;
 
         // pragma_table_info() is a virtual table; views (e.g. pg_class.relnatts) that call it
         // require trusted_schema=ON. It defaults to ON in the C API, but pin it explicitly
@@ -106,8 +120,7 @@ impl ConnectionManager {
     {
         // First try thread-local cache (fast path)
         if let Some(conn_arc) = ThreadLocalConnectionCache::get(session_id) {
-            let conn = conn_arc.lock();
-            return f(&conn).map_err(PgSqliteError::Sqlite);
+            return blocking(|| f(&conn_arc.lock()).map_err(PgSqliteError::Sqlite));
         }
         
         // Fall back to global map (slow path)
@@ -129,8 +142,7 @@ impl ConnectionManager {
         ThreadLocalConnectionCache::insert(*session_id, conn_arc.clone());
         
         // Now lock the individual connection
-        let conn = conn_arc.lock();
-        f(&conn).map_err(PgSqliteError::Sqlite)
+        blocking(|| f(&conn_arc.lock()).map_err(PgSqliteError::Sqlite))
     }
     
     /// Execute a query with a cached connection Arc (avoids HashMap lookup)
@@ -142,8 +154,7 @@ impl ConnectionManager {
     where
         F: FnOnce(&Connection) -> Result<R, rusqlite::Error>
     {
-        let conn = conn_arc.lock();
-        f(&conn).map_err(PgSqliteError::Sqlite)
+        blocking(|| f(&conn_arc.lock()).map_err(PgSqliteError::Sqlite))
     }
     
     /// Remove a connection when session ends
@@ -167,6 +178,11 @@ impl ConnectionManager {
         self.connections.read().contains_key(session_id)
     }
     
+    /// The SQL a client BEGIN runs (`--begin-mode`).
+    pub fn begin_sql(&self) -> &'static str {
+        if self.config.begin_mode.eq_ignore_ascii_case("DEFERRED") { "BEGIN DEFERRED" } else { "BEGIN IMMEDIATE" }
+    }
+
     /// Force WAL checkpoint on all connections except the specified one
     /// This ensures all connections see committed data from other connections
     pub fn refresh_all_other_connections(&self, excluding_session: &Uuid) -> Result<(), PgSqliteError> {
@@ -175,18 +191,27 @@ impl ConnectionManager {
             return Ok(());
         }
         
-        let connections = self.connections.read();
+        // Copy the list and drop the map lock before touching any connection: holding it while
+        // waiting on a busy connection's mutex stalled every session that needed the map (a
+        // queued create_connection writer blocks new readers).
+        let others: Vec<(Uuid, Arc<Mutex<Connection>>)> = {
+            let connections = self.connections.read();
+            connections
+                .iter()
+                .filter(|(id, _)| *id != excluding_session)
+                .map(|(id, c)| (*id, c.clone()))
+                .collect()
+        };
         let mut refresh_count = 0;
         let mut error_count = 0;
         
-        for (session_id, conn_arc) in connections.iter() {
-            // Skip the session that just committed
-            if session_id == excluding_session {
+        for (session_id, conn_arc) in others.iter() {
+            // A connection in use (mid-statement, or waiting on the write lock) is skipped, never
+            // waited on: it takes a fresh WAL snapshot when its next transaction starts anyway.
+            let Some(conn) = conn_arc.try_lock() else {
+                debug!("Skipped WAL refresh for busy session {}", session_id);
                 continue;
-            }
-            
-            // Lock the individual connection
-            let conn = conn_arc.lock();
+            };
             
             // Force this connection to end its current read transaction and start a new one
             // This is necessary in WAL mode for the connection to see committed changes
@@ -198,7 +223,12 @@ impl ConnectionManager {
             
             // Then force a new transaction context by doing a no-op write transaction
             // This ensures the connection releases its old snapshot and gets a new one
-            match conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;") {
+            // Never wait here: a connection another session is writing through is skipped, not
+            // waited on (the busy timeout is for client statements), then the timeout is restored.
+            let _ = conn.busy_timeout(std::time::Duration::ZERO);
+            let refreshed = conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;");
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(self.config.busy_timeout_ms));
+            match refreshed {
                 Ok(_) => {
                     // Now do the WAL checkpoint with TRUNCATE mode to force WAL to be fully applied
                     // and reset the WAL file, ensuring all connections see the latest data
@@ -237,8 +267,7 @@ impl ConnectionManager {
     {
         // First try thread-local cache (fast path)
         if let Some(conn_arc) = ThreadLocalConnectionCache::get(session_id) {
-            let mut conn = conn_arc.lock();
-            return f(&mut conn).map_err(PgSqliteError::Sqlite);
+            return blocking(|| f(&mut conn_arc.lock()).map_err(PgSqliteError::Sqlite));
         }
         
         // Fall back to global map (slow path)
@@ -258,8 +287,7 @@ impl ConnectionManager {
         ThreadLocalConnectionCache::insert(*session_id, conn_arc.clone());
         
         // Now lock the individual connection for mutable access
-        let mut conn = conn_arc.lock();
-        f(&mut conn).map_err(PgSqliteError::Sqlite)
+        blocking(|| f(&mut conn_arc.lock()).map_err(PgSqliteError::Sqlite))
     }
     
     /// Get the connection Arc for a session (for caching)
@@ -289,7 +317,6 @@ impl ConnectionManager {
     where
         F: FnOnce(&mut Connection) -> Result<R, rusqlite::Error>
     {
-        let mut conn = conn_arc.lock();
-        f(&mut conn).map_err(PgSqliteError::Sqlite)
+        blocking(|| f(&mut conn_arc.lock()).map_err(PgSqliteError::Sqlite))
     }
 }

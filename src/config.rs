@@ -143,6 +143,12 @@ pub struct Config {
     #[arg(long, default_value = "268435456", env = "PGSQLITE_MMAP_SIZE", help = "SQLite memory-mapped I/O size in bytes")]
     pub pragma_mmap_size: u64,
 
+    #[arg(long, default_value = "5000", env = "PGSQLITE_BUSY_TIMEOUT_MS", help = "How long a statement waits for another connection's write lock before SQLITE_BUSY, in ms (0 = fail at once)")]
+    pub busy_timeout_ms: u64,
+
+    #[arg(long, default_value = "IMMEDIATE", env = "PGSQLITE_BEGIN_MODE", help = "How a client BEGIN opens the SQLite transaction: IMMEDIATE (takes the write lock up front, so a read-then-write transaction never fails with SQLITE_BUSY_SNAPSHOT) or DEFERRED")]
+    pub begin_mode: String,
+
     // SSL/TLS configuration
     #[arg(long, env = "PGSQLITE_SSL", help = "Enable SSL/TLS support")]
     pub ssl: bool,

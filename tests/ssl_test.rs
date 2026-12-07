@@ -56,6 +56,8 @@ mod tests {
             pragma_synchronous: "NORMAL".to_string(),
             pragma_cache_size: -64000,
             pragma_mmap_size: 268435456,
+            busy_timeout_ms: 5000,
+            begin_mode: "IMMEDIATE".to_string(),
             migrate: false,
         };
 
@@ -132,6 +134,8 @@ mod tests {
             pragma_synchronous: "NORMAL".to_string(),
             pragma_cache_size: -64000,
             pragma_mmap_size: 268435456,
+            busy_timeout_ms: 5000,
+            begin_mode: "IMMEDIATE".to_string(),
             migrate: false,
         };
 
@@ -215,6 +219,8 @@ mod tests {
             pragma_synchronous: "NORMAL".to_string(),
             pragma_cache_size: -64000,
             pragma_mmap_size: 268435456,
+            busy_timeout_ms: 5000,
+            begin_mode: "IMMEDIATE".to_string(),
             migrate: false,
         };
 
