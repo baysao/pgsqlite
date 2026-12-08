@@ -105,7 +105,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target
-          key: ${{ matrix.target }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.target }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install cross
         if: matrix.use_cross == true
@@ -113,6 +113,11 @@ jobs:
 
       - name: Build (cargo)
         if: matrix.use_cross == false
+        env:
+          # x86-64-v2 (sse4_2, popcnt, no AVX): the production host is a QEMU vCPU without avx/avx2, and the
+          # cc-built SQLite took -march=native on the runner, emitting ymm (v0.0.22 died with SIGILL).
+          RUSTFLAGS: ${{ matrix.asset_name == 'pgsqlite-linux-amd64' && '-C target-cpu=x86-64-v2' || '' }}
+          CFLAGS: ${{ matrix.asset_name == 'pgsqlite-linux-amd64' && '-march=x86-64-v2' || '' }}
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Build (cross)
