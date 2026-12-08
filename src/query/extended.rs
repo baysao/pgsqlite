@@ -1610,6 +1610,22 @@ impl ExtendedQueryHandler {
                                             Some(bytes.clone())
                                         }
                                     }
+                                    t if t == PgType::Date.to_oid() => {
+                                        // DATE arrives as int4 days since 2000-01-01. Store the ISO date, so
+                                        // the read path (which parses text) round-trips: before this the raw
+                                        // 4 bytes were kept and every date came back 30 years early
+                                        // (2026-12-07 read as 1996-12-07).
+                                        if bytes.len() == 4 {
+                                            let pg_days =
+                                                i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                                                    as i64;
+                                            let unix_days = pg_days + 10_957;
+                                            use crate::types::datetime_utils::format_days_to_date;
+                                            Some(format_days_to_date(unix_days).into_bytes())
+                                        } else {
+                                            Some(bytes.clone())
+                                        }
+                                    }
                                     t if t == PgType::Timestamp.to_oid() || t == PgType::Timestamptz.to_oid() => {
                                         // PostgreSQL sends timestamps as int64 microseconds since 2000-01-01
                                         if bytes.len() == 8 {
