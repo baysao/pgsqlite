@@ -510,7 +510,14 @@ impl InsertTranslator {
                     Err(e) => Err(format!("Invalid timestamp value '{unquoted}': {e}. Expected format: YYYY-MM-DD HH:MM:SS[.ffffff]"))
                 }
             }
-            "timestamptz" | "timetz" | "interval" => {
+            "timestamptz" => {
+                // INTEGER microseconds since the epoch, UTC: what the extended protocol stores and
+                // the read path decodes. A literal written as TEXT here made every row a simple
+                // query inserted (psql, pg_dump replays) unreadable to a binary-protocol client.
+                // A form this cannot parse stays as written, as before.
+                Ok(ValueConverter::convert_timestamptz_to_unix(unquoted).unwrap_or_else(|_| value.to_string()))
+            }
+            "timetz" | "interval" => {
                 // TODO: Implement these conversions
                 // For now, keep as quoted strings
                 Ok(value.to_string())
@@ -1100,8 +1107,11 @@ impl InsertTranslator {
                     Err(e) => Err(format!("Invalid timestamp value '{literal}': {e}"))
                 }
             }
+            "timestamptz" => {
+                Ok(ValueConverter::convert_timestamptz_to_unix(literal).unwrap_or_else(|_| format!("'{literal}'")))
+            }
             _ => {
-                // For other types (timestamptz, timetz, interval), keep as quoted string for now
+                // For other types (timetz, interval), keep as quoted string for now
                 Ok(format!("'{literal}'"))
             }
         }
@@ -1209,6 +1219,24 @@ mod tests {
         // FROM after a newline, plus a FROM inside a subquery
         let expressions = InsertTranslator::parse_select_expressions("p.id, 1, 'flat-monthly'\nFROM plans p\nWHERE NOT EXISTS (SELECT 1 FROM pv WHERE pv.x = p.id)").unwrap();
         assert_eq!(expressions, vec!["p.id", "1", "'flat-monthly'"]);
+    }
+
+    #[test]
+    fn test_convert_timestamptz_literal() {
+        // pg_dump's text form (offset +00) becomes INTEGER microseconds since the epoch, UTC,
+        // the storage the extended protocol writes and the read path decodes.
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25 03:47:00.388273+00'", "timestamptz").unwrap(), "1795578420388273");
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25 03:47:00.388273+07'", "timestamptz").unwrap(), "1795553220388273");
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25 03:47:00+05:30'", "timestamptz").unwrap(), "1795558620000000");
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25 03:47:00-0300'", "timestamptz").unwrap(), "1795589220000000");
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25T03:47:00.388273Z'", "timestamptz").unwrap(), "1795578420388273");
+        // No offset: UTC.
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25 03:47:00.388273'", "timestamptz").unwrap(), "1795578420388273");
+        // A form it cannot parse is left as written (the old behaviour), never an error.
+        assert_eq!(InsertTranslator::convert_value("'2026-11-25'", "timestamptz").unwrap(), "'2026-11-25'");
+        assert_eq!(InsertTranslator::convert_value("NULL", "timestamptz").unwrap(), "NULL");
+        // The literal path used by INSERT ... SELECT agrees.
+        assert_eq!(InsertTranslator::convert_datetime_literal("2026-11-25 03:47:00.388273+00", "timestamptz").unwrap(), "1795578420388273");
     }
 
     #[test]

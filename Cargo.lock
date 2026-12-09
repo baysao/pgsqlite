@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "pgsqlite"
-version = "0.0.26"
+version = "0.0.27"
 dependencies = [
  "anyhow",
  "arbitrary",

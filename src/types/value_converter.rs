@@ -19,7 +19,7 @@ static TIMETZ_REGEX: Lazy<Regex> = Lazy::new(|| {
 });
 
 static TIMESTAMPTZ_REGEX: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(.+?)([-+]\d{2}:?\d{2})$").unwrap()
+    Regex::new(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*([Zz]|[-+]\d{2}(?::?\d{2})?)$").unwrap()
 });
 
 static INTERVAL_REGEX: Lazy<Regex> = Lazy::new(|| {
@@ -27,7 +27,7 @@ static INTERVAL_REGEX: Lazy<Regex> = Lazy::new(|| {
 });
 
 static TIMEZONE_OFFSET_REGEX: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^([-+])(\d{2}):?(\d{2})$").unwrap()
+    Regex::new(r"^([-+])(\d{2})(?::?(\d{2}))?$").unwrap()
 });
 
 pub struct ValueConverter;
@@ -306,7 +306,7 @@ impl ValueConverter {
     }
     
     /// Convert PostgreSQL TIMESTAMPTZ to microseconds since epoch in UTC (stored as INTEGER)
-    fn convert_timestamptz_to_unix(value: &str) -> Result<String, String> {
+    pub fn convert_timestamptz_to_unix(value: &str) -> Result<String, String> {
         // Try parsing with timezone offset
         let (datetime_str, offset_seconds) = if let Some(caps) = TIMESTAMPTZ_REGEX.captures(value.trim()) {
             let dt_str = caps.get(1).unwrap().as_str();
@@ -415,12 +415,19 @@ impl ValueConverter {
     
     /// Parse timezone offset string (±HH:MM or ±HHMM) to seconds
     fn parse_timezone_offset(offset: &str) -> Result<i32, String> {
+        if offset.eq_ignore_ascii_case("z") {
+            return Ok(0);
+        }
         if let Some(caps) = TIMEZONE_OFFSET_REGEX.captures(offset) {
             let sign = if &caps[1] == "+" { 1 } else { -1 };
             let hours = caps[2].parse::<i32>()
                 .map_err(|e| format!("Invalid hours in offset: {} ({})", &caps[2], e))?;
-            let minutes = caps[3].parse::<i32>()
-                .map_err(|e| format!("Invalid minutes in offset: {} ({})", &caps[3], e))?;
+            // `+00` (PostgreSQL's own output for a whole-hour zone) has no minutes.
+            let minutes = match caps.get(3) {
+                Some(m) => m.as_str().parse::<i32>()
+                    .map_err(|e| format!("Invalid minutes in offset: {} ({})", m.as_str(), e))?,
+                None => 0,
+            };
             Ok(sign * (hours * 3600 + minutes * 60))
         } else {
             Err(format!("Invalid timezone offset format: {offset}"))
