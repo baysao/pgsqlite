@@ -3283,12 +3283,22 @@ impl ExtendedQueryHandler {
                             t if t == PgType::Date.to_oid() => {
                                 // date - int4 days since epoch
                                 if bytes.len() == 4 {
-                                    let days = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                                    info!("Decoded binary date parameter {}: {} days", i + 1, days);
+                                    // PostgreSQL sends days since 2000-01-01; a date is stored as
+                                    // days since 1970-01-01 (the literal's form), so shift by 10957.
+                                    let days = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64 + 10_957;
+                                    info!("Decoded binary date parameter {}: {} days since 1970", i + 1, days);
                                     days.to_string()
                                 } else {
                                     format!("X'{}'", hex::encode(bytes))
                                 }
+                            }
+                            t if t == PgType::Bool.to_oid() && bytes.len() == 1 => {
+                                // bool - stored and compared as INTEGER 0/1, as a literal is
+                                if bytes[0] == 0 { "0".to_string() } else { "1".to_string() }
+                            }
+                            t if t == PgType::Uuid.to_oid() && bytes.len() == 16 => {
+                                // uuid - the 36-character text a uuid literal is stored as
+                                format!("'{}'", uuid::Uuid::from_slice(bytes).expect("16 bytes").hyphenated())
                             }
                             t if t == PgType::Time.to_oid() || t == PgType::Timetz.to_oid() => {
                                 // time - int8 microseconds since midnight

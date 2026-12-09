@@ -435,6 +435,21 @@ impl ExtendedFastPath {
                         }
                     }
                 }
+                t if t == PgType::Bool.to_oid() => {
+                    // BOOL - 1 byte. Stored as INTEGER 0/1, as a `true` literal is; a BLOB
+                    // never equals the literal's row and is not a truth value in SQLite.
+                    match bytes {
+                        [b] => Ok(rusqlite::types::Value::Integer(i64::from(*b != 0))),
+                        _ => Err(PgSqliteError::Protocol(format!("Invalid BOOL binary format: {} bytes", bytes.len()))),
+                    }
+                }
+                t if t == PgType::Uuid.to_oid() => {
+                    // UUID - 16 bytes. Stored as the 36-character text a uuid literal is
+                    // stored as, so a bound lookup finds a row a literal wrote.
+                    uuid::Uuid::from_slice(bytes)
+                        .map(|u| rusqlite::types::Value::Text(u.hyphenated().to_string()))
+                        .map_err(|_| PgSqliteError::Protocol(format!("Invalid UUID binary format: {} bytes", bytes.len())))
+                }
                 t if t == PgType::Date.to_oid() => {
                     // DATE - 4 bytes, days since 2000-01-01
                     if bytes.len() == 4 {
