@@ -232,11 +232,9 @@ impl QueryExecutor {
         // Check if query contains multiple statements
         let trimmed = query_to_execute.trim();
         if trimmed.contains(';') {
-            // Split by semicolon and execute each statement
-            let statements: Vec<&str> = trimmed.split(';')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
+            // Split on semicolons outside strings, quoted identifiers and line comments: a
+            // `;` inside 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' is data, not a boundary.
+            let statements: Vec<&str> = split_sql_statements(trimmed);
             
             // Handle empty query case (just semicolon) - SQLAlchemy uses ";" for ping
             if statements.is_empty() {
@@ -2984,5 +2982,81 @@ mod tests {
         // this is the F2 regression: matching the stripped name drops conversion.
         assert!(re.captures("max").is_none());
         assert!(re.captures("MAX").is_none());
+    }
+}
+
+/// Split a simple-query string on semicolons outside single-quoted strings, double-quoted
+/// identifiers and `--` line comments. Returns the non-empty statements.
+fn split_sql_statements(sql: &str) -> Vec<&str> {
+    let b = sql.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut single = false;
+    let mut double = false;
+    while i < b.len() {
+        let c = b[i];
+        if single {
+            if c == b'\'' {
+                if i + 1 < b.len() && b[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                single = false;
+            }
+        } else if double {
+            if c == b'"' {
+                if i + 1 < b.len() && b[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                double = false;
+            }
+        } else {
+            match c {
+                b'\'' => single = true,
+                b'"' => double = true,
+                b'-' if i + 1 < b.len() && b[i + 1] == b'-' => {
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                b';' => {
+                    let s = sql[start..i].trim();
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let s = sql[start..].trim();
+    if !s.is_empty() {
+        out.push(s);
+    }
+    out
+}
+
+#[cfg(test)]
+mod split_sql_statements_tests {
+    use super::split_sql_statements;
+
+    #[test]
+    fn splits_on_top_level_semicolons() {
+        assert_eq!(split_sql_statements("select 1; select 2;"), vec!["select 1", "select 2"]);
+        assert!(split_sql_statements(" ; ;").is_empty());
+    }
+
+    #[test]
+    fn keeps_semicolons_inside_strings_identifiers_and_comments() {
+        let ua = "INSERT INTO s (ua) VALUES ('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')";
+        assert_eq!(split_sql_statements(&format!("{ua};")), vec![ua]);
+        assert_eq!(split_sql_statements("select 'it''s; fine'; select 2"), vec!["select 'it''s; fine'", "select 2"]);
+        assert_eq!(split_sql_statements("select \"a;b\" from t; select 3"), vec!["select \"a;b\" from t", "select 3"]);
+        assert_eq!(split_sql_statements("select 1 -- c; d\n; select 2"), vec!["select 1 -- c; d", "select 2"]);
     }
 }

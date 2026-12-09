@@ -356,6 +356,10 @@ impl TypeMapper {
         mapper.pg_to_sqlite.insert("numeric".to_string(), "DECIMAL".to_string());
         mapper.pg_to_sqlite.insert("decimal".to_string(), "DECIMAL".to_string());
         mapper.pg_to_sqlite.insert("bytea".to_string(), "BLOB".to_string());
+        // A translated CREATE TABLE can be translated again (executor, then session layer):
+        // the SQLite storage type must map to itself, or bytea columns land as TEXT while
+        // __pgsqlite_schema records BLOB and the drift check refuses the file on restart.
+        mapper.pg_to_sqlite.insert("blob".to_string(), "BLOB".to_string());
         
         // Additional mappings from PRD
         mapper.pg_to_sqlite.insert("serial".to_string(), "INTEGER".to_string());

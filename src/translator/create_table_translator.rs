@@ -212,11 +212,12 @@ impl CreateTableTranslator {
         conn: Option<&Connection>
     ) -> Result<String, PgSqliteError> {
         // Handle constraints (PRIMARY KEY, FOREIGN KEY, etc.)
-        if column_def.to_uppercase().starts_with("PRIMARY KEY") 
-            || column_def.to_uppercase().starts_with("FOREIGN KEY")
-            || column_def.to_uppercase().starts_with("UNIQUE")
-            || column_def.to_uppercase().starts_with("CHECK")
-            || column_def.to_uppercase().starts_with("CONSTRAINT") {
+        // Whole-word match: a column named `checksum` or `unique_code` is not a constraint.
+        if Self::starts_with_keyword(column_def, "PRIMARY")
+            || Self::starts_with_keyword(column_def, "FOREIGN")
+            || Self::starts_with_keyword(column_def, "UNIQUE")
+            || Self::starts_with_keyword(column_def, "CHECK")
+            || Self::starts_with_keyword(column_def, "CONSTRAINT") {
             return Ok(column_def.to_string());
         }
         
@@ -470,6 +471,19 @@ impl CreateTableTranslator {
         Ok(result)
     }
     
+    /// True when `def` starts with `keyword` as a whole word (case-insensitive): the next character
+    /// is not part of an identifier, so `CHECK (` and `UNIQUE(` match but `checksum` does not.
+    fn starts_with_keyword(def: &str, keyword: &str) -> bool {
+        let def = def.trim_start();
+        def.len() >= keyword.len()
+            && def.is_char_boundary(keyword.len())
+            && def[..keyword.len()].eq_ignore_ascii_case(keyword)
+            && !def[keyword.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    }
+
     fn is_multiword_type_start(type_str: &str) -> bool {
         let start_patterns = [
             "TIMESTAMP WITH", "TIMESTAMP WITHOUT", "TIME WITH", "TIME WITHOUT",

@@ -56,7 +56,8 @@ impl InsertTranslator {
         let has_sqlalchemy_values = query.contains("FROM (VALUES") && query.contains(") AS ") && 
                                    (query.contains("imp_sen") || query.contains("(p0, p1"));
         
-        is_insert && (has_datetime_or_array || has_sqlalchemy_values)
+        let has_bytea = query.contains("'\\x");
+        is_insert && (has_datetime_or_array || has_sqlalchemy_values || has_bytea)
     }
     
     /// Translate INSERT statement to convert datetime values to INTEGER format
@@ -84,7 +85,8 @@ impl InsertTranslator {
                         "timestamp" | "TIMESTAMP" | 
                         "timestamptz" | "TIMESTAMPTZ" |
                         "timetz" | "TIMETZ" |
-                        "interval" | "INTERVAL"
+                        "interval" | "INTERVAL" |
+                        "bytea" | "BYTEA"
                     ) || pg_type.ends_with("[]") || pg_type.starts_with("_")
                 } else {
                     false
@@ -131,7 +133,8 @@ impl InsertTranslator {
                     "timestamp" | "TIMESTAMP" | 
                     "timestamptz" | "TIMESTAMPTZ" |
                     "timetz" | "TIMETZ" |
-                    "interval" | "INTERVAL"
+                    "interval" | "INTERVAL" |
+                    "bytea" | "BYTEA"
                 ) || pg_type.ends_with("[]") || pg_type.starts_with("_")
             });
             
@@ -476,6 +479,19 @@ impl InsertTranslator {
         };
         
         match pg_type.to_lowercase().as_str() {
+            "bytea" => {
+                // PostgreSQL hex input '\\xDEADBEEF' -> SQLite blob literal x'DEADBEEF'. Without
+                // this the literal lands as TEXT and pgsqlite's own schema-drift check rejects the
+                // file (and the hub reads the seal as text). Other bytea input forms are left as
+                // written rather than guessed.
+                if let Some(hex) = unquoted.strip_prefix("\\x")
+                    && hex.len() % 2 == 0
+                    && hex.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Ok(format!("x'{hex}'"));
+                }
+                Ok(value.to_string())
+            }
             "date" => {
                 match ValueConverter::convert_date_to_unix(unquoted) {
                     Ok(days) => Ok(days),
@@ -1193,6 +1209,20 @@ mod tests {
         // FROM after a newline, plus a FROM inside a subquery
         let expressions = InsertTranslator::parse_select_expressions("p.id, 1, 'flat-monthly'\nFROM plans p\nWHERE NOT EXISTS (SELECT 1 FROM pv WHERE pv.x = p.id)").unwrap();
         assert_eq!(expressions, vec!["p.id", "1", "'flat-monthly'"]);
+    }
+
+    #[test]
+    fn test_convert_bytea_hex_literal() {
+        // PostgreSQL hex input becomes a SQLite blob literal, so the value is stored as a BLOB.
+        assert_eq!(InsertTranslator::convert_value("'\\xdeadBEEF'", "bytea").unwrap(), "x'deadBEEF'");
+        assert_eq!(InsertTranslator::convert_value("'\\x'", "bytea").unwrap(), "x''");
+        // Not hex input (odd length, a non-hex digit, escape format): left as written.
+        assert_eq!(InsertTranslator::convert_value("'\\xabc'", "bytea").unwrap(), "'\\xabc'");
+        assert_eq!(InsertTranslator::convert_value("'\\xzz'", "bytea").unwrap(), "'\\xzz'");
+        assert_eq!(InsertTranslator::convert_value("'abc'", "bytea").unwrap(), "'abc'");
+        assert_eq!(InsertTranslator::convert_value("NULL", "bytea").unwrap(), "NULL");
+        // A bytea-only INSERT is still routed through the translator.
+        assert!(InsertTranslator::needs_translation("INSERT INTO t (k, h) VALUES ('a', '\\xdead')"));
     }
 
     #[test]
