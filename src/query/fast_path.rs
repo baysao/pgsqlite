@@ -505,7 +505,8 @@ pub fn execute_fast_path_enhanced_with_params(
         match table_has_decimal_columns(conn, &fast_query.table_name, schema_cache) {
             Ok(false) => {
                 // No decimal columns, execute directly with parameters
-                let rows_affected = conn.execute(query, rusqlite::params_from_iter(params.iter()))?;
+                let mut stmt = conn.prepare(query)?;
+                let rows_affected = stmt.execute(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, params)))?;
                 return Ok(Some(rows_affected));
             }
             _ => {
@@ -644,7 +645,7 @@ fn execute_fast_select_with_params(
     
     // Get rows - with boolean type conversions, using parameters
     let mut rows = Vec::new();
-    let result_rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+    let result_rows = stmt.query_map(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, params)), |row| {
         let mut values = Vec::new();
         for (i, _) in columns.iter().enumerate().take(column_count) {
             match row.get_ref(i)? {

@@ -555,7 +555,7 @@ impl DbHandler {
                         &crate::translator::TranslationMetadata::new(), false,
                     )?.iter().map(|m| m.wire_name.clone()).collect();
                     
-                    let rows: Result<Vec<_>, _> = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                    let rows: Result<Vec<_>, _> = stmt.query_map(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, &values)), |row| {
                         let mut row_data = Vec::with_capacity(column_count);
                         for i in 0..column_count {
                             let value: Option<rusqlite::types::Value> = row.get(i)?;
@@ -579,7 +579,7 @@ impl DbHandler {
                     }
                 }
                 _ => {
-                    let rows_affected = stmt.execute(rusqlite::params_from_iter(values.iter()))?;
+                    let rows_affected = stmt.execute(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, &values)))?;
                     DbResponse {
                         columns: vec![],
                         rows: vec![],
@@ -2356,7 +2356,7 @@ impl DbHandler {
                     }
                     
                     let mut rows = Vec::new();
-                    let mut prepared_stmt = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                    let mut prepared_stmt = stmt.query(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, params)))?;
                     
                     while let Some(row) = prepared_stmt.next()? {
                         let mut row_data = Vec::with_capacity(column_count);
@@ -2448,7 +2448,7 @@ impl DbHandler {
                         }
                         
                         let mut rows = Vec::new();
-                        let mut prepared_stmt = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                        let mut prepared_stmt = stmt.query(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, params)))?;
                         let mut changes = 0;
                         
                         while let Some(row) = prepared_stmt.next()? {
@@ -2495,7 +2495,7 @@ impl DbHandler {
                         })
                     } else {
                         // Regular DML without RETURNING
-                        let changes = stmt.execute(rusqlite::params_from_iter(params.iter()))?;
+                        let changes = stmt.execute(rusqlite::params_from_iter(crate::query::pg_params::by_pg_number(&stmt, params)))?;
                         
                         Ok(DbResponse {
                             columns: vec![],

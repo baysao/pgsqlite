@@ -10,6 +10,7 @@ pub mod lazy_processor;
 pub mod set_handler;
 pub mod simple_query_detector;
 pub mod parameter_parser;
+pub mod pg_params;
 pub mod query_processor;
 pub mod unified_processor;
 pub mod pattern_optimizer;
